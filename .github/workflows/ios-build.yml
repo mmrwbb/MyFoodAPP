@@ -21,10 +21,12 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
 
       - name: Install JS dependencies
-        run: npm ci || npm install --registry=https://registry.npmjs.org --no-audit --no-fund
+        run: |
+          rm -f package-lock.json
+          npm install --registry=https://registry.npmjs.org --no-audit --no-fund
 
       - name: Generate native iOS project
         run: npx expo prebuild --platform ios --non-interactive --clean
