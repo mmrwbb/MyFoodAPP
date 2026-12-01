@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "饮食记录",
+    "name": "MyFoodAPP",
     "slug": "diet-app-mobile",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -9,7 +9,10 @@
     "userInterfaceStyle": "automatic",
     "ios": {
       "supportsTablet": false,
-      "bundleIdentifier": "top.kofo.diet"
+      "bundleIdentifier": "top.kofo.diet",
+      "infoPlist": {
+        "CFBundleDisplayName": "饮食记录"
+      }
     },
     "android": {
       "adaptiveIcon": {

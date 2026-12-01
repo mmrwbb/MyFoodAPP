@@ -6,6 +6,9 @@ on:
     tags:
       - 'v*'
 
+permissions:
+  contents: write
+
 jobs:
   build-ios:
     runs-on: macos-latest
@@ -19,7 +22,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
 
       - name: Install JS dependencies
         run: npm ci || npm install --registry=https://registry.npmjs.org --no-audit --no-fund
@@ -36,6 +38,7 @@ jobs:
         run: |
           WORKSPACE=$(find . -maxdepth 1 -name '*.xcworkspace' | head -n 1)
           SCHEME=$(basename "$WORKSPACE" .xcworkspace)
+          echo "Building workspace=$WORKSPACE scheme=$SCHEME"
           xcodebuild \
             -workspace "$WORKSPACE" \
             -scheme "$SCHEME" \
@@ -50,13 +53,56 @@ jobs:
       - name: Package .ipa
         run: |
           APP_PATH=$(find ios/build/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -n 1)
+          echo "Packaging $APP_PATH"
           mkdir -p Payload
           cp -R "$APP_PATH" Payload/
-          zip -qry diet-app-unsigned.ipa Payload
+          zip -qry MyFoodAPP.ipa Payload
+          ls -lh MyFoodAPP.ipa
 
       - name: Upload .ipa Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: diet-app-unsigned-ipa
-          path: diet-app-unsigned.ipa
+          name: MyFoodAPP-ipa
+          path: MyFoodAPP.ipa
           retention-days: 30
+
+      - name: Publish GitHub Release & SideStore Source
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VER="${TAG#v}"
+          SIZE=$(stat -f%z MyFoodAPP.ipa)
+          DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          DL_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/MyFoodAPP.ipa"
+          cat > sidestore-source.json <<EOF
+          {
+            "name": "MyFoodAPP 私人源",
+            "identifier": "top.kofo.diet.source",
+            "sourceURL": "https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/sidestore-source.json",
+            "apps": [
+              {
+                "name": "饮食记录",
+                "bundleIdentifier": "top.kofo.diet",
+                "developerName": "mmrwbb",
+                "localizedDescription": "个人饮食、热量缺口与体重体脂追踪 App（对接 kofo.top）",
+                "iconURL": "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/assets/icon.png",
+                "tintColor": "6D28D9",
+                "versions": [
+                  {
+                    "version": "${VER}",
+                    "date": "${DATE}",
+                    "localizedDescription": "自动云编译版本 ${TAG}",
+                    "downloadURL": "${DL_URL}",
+                    "size": ${SIZE}
+                  }
+                ]
+              }
+            ]
+          }
+          EOF
+          gh release create "$TAG" MyFoodAPP.ipa sidestore-source.json \
+            --title "MyFoodAPP ${TAG}" \
+            --notes "GitHub Actions 自动云编译的未签名 iOS 安装包，可直接通过 SideStore 安装或更新。" \
+            || gh release upload "$TAG" MyFoodAPP.ipa sidestore-source.json --clobber
