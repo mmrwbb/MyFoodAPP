@@ -11,7 +11,7 @@
       "supportsTablet": false,
       "bundleIdentifier": "top.kofo.diet",
       "infoPlist": {
-        "CFBundleDisplayName": "饮食记录"
+        "CFBundleDisplayName": "MyFoodAPP"
       }
     },
     "android": {

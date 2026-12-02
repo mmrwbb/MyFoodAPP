@@ -55,17 +55,22 @@ jobs:
       - name: Package .ipa
         run: |
           APP_PATH=$(find ios/build/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -n 1)
-          echo "Packaging $APP_PATH"
+          VER=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP_PATH/Info.plist")
+          BUILD_DATE=$(TZ=Asia/Shanghai date +"%Y%m%d")
+          IPA_NAME="MyFoodAPP_v${VER}_${BUILD_DATE}.ipa"
+          echo "IPA_NAME=${IPA_NAME}" >> "$GITHUB_ENV"
+          echo "APP_VER=${VER}" >> "$GITHUB_ENV"
+          echo "Packaging $APP_PATH -> $IPA_NAME"
           mkdir -p Payload
           cp -R "$APP_PATH" Payload/
-          zip -qry MyFoodAPP.ipa Payload
-          ls -lh MyFoodAPP.ipa
+          zip -qry "$IPA_NAME" Payload
+          ls -lh "$IPA_NAME"
 
       - name: Upload .ipa Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MyFoodAPP-ipa
-          path: MyFoodAPP.ipa
+          name: ${{ env.IPA_NAME }}
+          path: ${{ env.IPA_NAME }}
           retention-days: 30
 
       - name: Publish GitHub Release & SideStore Source
@@ -74,10 +79,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${GITHUB_REF_NAME}"
-          VER="${TAG#v}"
-          SIZE=$(stat -f%z MyFoodAPP.ipa)
+          VER="${APP_VER}"
+          SIZE=$(stat -f%z "${IPA_NAME}")
           DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-          DL_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/MyFoodAPP.ipa"
+          DL_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${IPA_NAME}"
           cat > sidestore-source.json <<EOF
           {
             "name": "MyFoodAPP 私人源",
@@ -85,7 +90,7 @@ jobs:
             "sourceURL": "https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/sidestore-source.json",
             "apps": [
               {
-                "name": "饮食记录",
+                "name": "MyFoodAPP",
                 "bundleIdentifier": "top.kofo.diet",
                 "developerName": "mmrwbb",
                 "localizedDescription": "个人饮食、热量缺口与体重体脂追踪 App（对接 kofo.top）",
@@ -104,7 +109,7 @@ jobs:
             ]
           }
           EOF
-          gh release create "$TAG" MyFoodAPP.ipa sidestore-source.json \
+          gh release create "$TAG" "${IPA_NAME}" sidestore-source.json \
             --title "MyFoodAPP ${TAG}" \
-            --notes "GitHub Actions 自动云编译的未签名 iOS 安装包，可直接通过 SideStore 安装或更新。" \
-            || gh release upload "$TAG" MyFoodAPP.ipa sidestore-source.json --clobber
+            --notes "GitHub Actions 自动云编译的未签名 iOS 安装包（${IPA_NAME}），可直接通过 SideStore 安装或更新。" \
+            || gh release upload "$TAG" "${IPA_NAME}" sidestore-source.json --clobber
