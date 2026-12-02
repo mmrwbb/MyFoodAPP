@@ -48,6 +48,19 @@ export interface WeightRecord {
   note: string;
 }
 
+export interface OcrImagePayload {
+  mime_type: string;
+  data: string;
+}
+
+export interface OcrWeightResult {
+  status: string;
+  recognized_count: number;
+  saved_count: number;
+  skipped_count: number;
+  records: { date: string; time: string; weight: number | null; body_fat: number | null }[];
+}
+
 export class ApiError extends Error {
   status: number;
   constructor(message: string, status: number) {
@@ -72,37 +85,52 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (!res.ok) {
     const d = body?.detail;
     const msg = typeof d === 'string' ? d : d ? JSON.stringify(d) : `HTTP ${res.status}`;
-    throw new ApiError(res.status === 401 ? '密钥错误（Invalid API Key）' : msg, res.status);
+    throw new ApiError(res.status === 401 ? msg || '登录已失效，请重新登录' : msg, res.status);
   }
   return body as T;
 }
 
-function authed(method: string, key: string, body?: unknown): RequestInit {
+function bearer(method: string, token: string, body?: unknown): RequestInit {
   return {
     method,
-    headers: { 'Content-Type': 'application/json', 'X-API-Key': key },
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
     body: body === undefined ? undefined : JSON.stringify(body),
   };
 }
 
 export const api = {
+  // 认证
+  login: (username: string, password: string) =>
+    request<{ status: string; token: string; username: string; expires_at: string; valid_days: number }>('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password }),
+    }),
+  me: (token: string) =>
+    request<{ status: string; username: string; expires_at: string; gemini_configured: boolean }>('/api/auth/me', bearer('GET', token)),
+  logout: (token: string) => request<{ status: string }>('/api/auth/logout', bearer('POST', token)),
+
+  // 查询
   daily: (days = 14) => request<{ days: DailyDay[] }>(`/api/records/daily?days=${days}`),
   details: (days = 14) => request<{ days: DetailDay[] }>(`/api/records/details?days=${days}`),
   recordItem: (date: string) => request<unknown>(`/api/records/item/${encodeURIComponent(date)}`),
   weights: () => request<{ records: WeightRecord[] }>('/api/weight?days=0'),
 
-  postRecord: (payload: unknown, key: string) =>
+  // 写入与删除（使用登录 Bearer Token）
+  postRecord: (payload: unknown, token: string) =>
     request<{ date: string; total_calories: number; total_protein: number; total_carbs: number; calorie_deficit: number | null; item_count: number }>(
       '/api/records',
-      authed('POST', key, payload),
+      bearer('POST', token, payload),
     ),
-  postHealth: (payload: unknown, key: string) =>
-    request<{ date: string; total_burned: number; calorie_deficit: number | null }>('/api/health', authed('POST', key, payload)),
-  postWeight: (payload: unknown, key: string) =>
-    request<{ count: number; latest: string; latest_weight: number }>('/api/weight', authed('POST', key, payload)),
+  postHealth: (payload: unknown, token: string) =>
+    request<{ date: string; total_burned: number; calorie_deficit: number | null }>('/api/health', bearer('POST', token, payload)),
+  postWeight: (payload: unknown, token: string) =>
+    request<{ count: number; latest: string; latest_weight: number }>('/api/weight', bearer('POST', token, payload)),
+  ocrWeight: (images: OcrImagePayload[], token: string, autoSave = true) =>
+    request<OcrWeightResult>('/api/weight/ocr', bearer('POST', token, { images, auto_save: autoSave })),
 
-  deleteRecord: (date: string, key: string) =>
-    request<unknown>(`/api/records/item/${encodeURIComponent(date)}`, authed('DELETE', key)),
-  deleteWeight: (date: string, time: string, key: string) =>
-    request<unknown>(`/api/weight/${encodeURIComponent(date)}/${encodeURIComponent(time)}`, authed('DELETE', key)),
+  deleteRecord: (date: string, token: string) =>
+    request<unknown>(`/api/records/item/${encodeURIComponent(date)}`, bearer('DELETE', token)),
+  deleteWeight: (date: string, time: string, token: string) =>
+    request<unknown>(`/api/weight/${encodeURIComponent(date)}/${encodeURIComponent(time)}`, bearer('DELETE', token)),
 };

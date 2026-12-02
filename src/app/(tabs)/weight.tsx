@@ -1,5 +1,6 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import * as Haptics from 'expo-haptics';
+import * as ImagePicker from 'expo-image-picker';
 import { LinearGradient } from 'expo-linear-gradient';
 import { router } from 'expo-router';
 import { useMemo, useState } from 'react';
@@ -8,9 +9,9 @@ import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, View } from 'rea
 import { BarChart } from '@/components/charts/BarChart';
 import { LineChart } from '@/components/charts/LineChart';
 import { Card, ErrorBanner, Screen, Segmented, StatCard, StatGrid } from '@/components/ui';
-import { api, type WeightRecord } from '@/lib/api';
+import { api, ApiError, type OcrImagePayload, type WeightRecord } from '@/lib/api';
+import { useAuth } from '@/lib/auth';
 import { DAY_MS, f1, has, signed, toMs } from '@/lib/format';
-import { getApiKey } from '@/lib/storage';
 import { CHART, useTheme } from '@/lib/theme';
 import { useCachedQuery } from '@/lib/useCachedQuery';
 
@@ -43,7 +44,10 @@ function weekKey(dateStr: string): string {
 
 export default function WeightScreen() {
   const t = useTheme();
+  const { session, signOut } = useAuth();
   const [range, setRange] = useState(90);
+  const [uploading, setUploading] = useState(false);
+  const [ocrMsg, setOcrMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const { data, loading, refreshing, error, refresh } = useCachedQuery('weights', () => api.weights());
   const all = data?.records ?? [];
 
@@ -72,6 +76,63 @@ export default function WeightScreen() {
     }));
   }, [rows]);
 
+  const onPickAndOcr = async () => {
+    if (!session?.token) {
+      Alert.alert('请先登录', '登录状态已失效，请重新登录');
+      return;
+    }
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) {
+      Alert.alert('需要相册权限', '请在系统设置中允许 MyFoodAPP 访问照片');
+      return;
+    }
+    const picked = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['images'],
+      allowsMultipleSelection: true,
+      selectionLimit: 9,
+      base64: true,
+      quality: 0.85,
+    });
+    if (picked.canceled || !picked.assets.length) return;
+
+    const images: OcrImagePayload[] = picked.assets
+      .filter((a) => !!a.base64)
+      .map((a) => ({
+        mime_type: a.mimeType || 'image/jpeg',
+        data: a.base64 as string,
+      }));
+    if (!images.length) {
+      Alert.alert('读取失败', '未能读取选中图片的数据');
+      return;
+    }
+
+    setUploading(true);
+    setOcrMsg(null);
+    try {
+      const res = await api.ocrWeight(images, session.token, true);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      const preview = res.records
+        .slice(-3)
+        .map((r) => `${r.date}: ${r.weight !== null ? r.weight + 'kg' : ''}${r.body_fat !== null ? ` / ${r.body_fat}%` : ''}`)
+        .join('；');
+      setOcrMsg({
+        ok: true,
+        text: `AI 识别并入库成功：共 ${res.saved_count} 条${res.skipped_count ? `（跳过 ${res.skipped_count} 条）` : ''} · ${preview}`,
+      });
+      refresh();
+    } catch (e) {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      if (e instanceof ApiError && e.status === 401) {
+        await signOut();
+        return;
+      }
+      setOcrMsg({ ok: false, text: e instanceof Error ? e.message : '识别失败' });
+    } finally {
+      setUploading(false);
+    }
+  };
+
   const onEdit = (r: WeightRecord) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     const o: Record<string, unknown> = { date: r.date, time: r.time, weight: r.weight };
@@ -88,16 +149,19 @@ export default function WeightScreen() {
         text: '删除',
         style: 'destructive',
         onPress: async () => {
-          const key = await getApiKey();
-          if (!key) {
-            Alert.alert('未设置密钥', '请先到「录入」页面保存管理员密钥');
+          if (!session?.token) {
+            Alert.alert('未登录', '请先登录账号');
             return;
           }
           try {
-            await api.deleteWeight(r.date, r.time, key);
+            await api.deleteWeight(r.date, r.time, session.token);
             Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
             refresh();
           } catch (e) {
+            if (e instanceof ApiError && e.status === 401) {
+              await signOut();
+              return;
+            }
             Alert.alert('删除失败', e instanceof Error ? e.message : String(e));
           }
         },
@@ -132,8 +196,100 @@ export default function WeightScreen() {
 
   const deltaColor = (v: number | null | undefined) => (!has(v) || Math.round(v * 10) === 0 ? t.sub : v < 0 ? t.green : t.red);
 
+  const timelineSection = last ? (
+    <>
+      {/* 截图上传入口（放在长截图主体外，避免把操作按钮截进给朋友看的分享图里） */}
+      <Pressable
+        onPress={onPickAndOcr}
+        disabled={uploading}
+        style={({ pressed }) => [
+          styles.ocrCard,
+          {
+            backgroundColor: t.card,
+            borderColor: t.primary + '55',
+            opacity: uploading ? 0.7 : pressed ? 0.85 : 1,
+          },
+        ]}
+      >
+        <LinearGradient colors={['#6D28D9', '#2563EB']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.ocrIcon}>
+          {uploading ? <ActivityIndicator size="small" color="#fff" /> : <Ionicons name="sparkles" size={18} color="#fff" />}
+        </LinearGradient>
+        <View style={{ flex: 1 }}>
+          <Text style={{ fontSize: 14, fontWeight: '700', color: t.text }}>
+            {uploading ? 'Gemini AI 正在识别并入库…' : '上传体脂秤截图 · AI 自动识别入库'}
+          </Text>
+          <Text style={{ fontSize: 11, color: t.sub, marginTop: 2 }}>
+            支持一次选 1–9 张体重或体脂截图，后台调用 Gemini 识别后自动更新图表
+          </Text>
+        </View>
+        <Ionicons name="cloud-upload-outline" size={20} color={t.primary} />
+      </Pressable>
+
+      {ocrMsg && (
+        <View style={[styles.ocrMsgBox, { backgroundColor: ocrMsg.ok ? t.goodBg : t.badBg }]}>
+          <Ionicons name={ocrMsg.ok ? 'checkmark-circle' : 'alert-circle'} size={16} color={ocrMsg.ok ? t.green : t.red} />
+          <Text style={{ fontSize: 12, fontWeight: '600', color: ocrMsg.ok ? t.green : t.red, flex: 1 }}>{ocrMsg.text}</Text>
+        </View>
+      )}
+
+      <Card title="测量时间轴" subtitle={`共 ${rows.length} 条记录`}>
+        {[...rows].reverse().map((r, i, arr) => {
+          const p = i + 1 < arr.length ? arr[i + 1] : null;
+          const diff = p ? r.weight - p.weight : null;
+          const isLast = i === arr.length - 1;
+          return (
+            <View key={r.measured_at} style={styles.tlRow}>
+              <View style={styles.tlRail}>
+                <View style={[styles.tlDot, { backgroundColor: diff !== null && diff > 0 ? t.red : t.green }]} />
+                {!isLast && <View style={[styles.tlLine, { backgroundColor: t.border }]} />}
+              </View>
+              <View style={[styles.tlBody, !isLast && { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: t.border }]}>
+                <View style={{ flex: 1 }}>
+                  <Text style={{ fontSize: 12, color: t.sub, fontVariant: ['tabular-nums'] }}>
+                    {r.date} <Text style={{ color: t.faint }}>{r.time}</Text>
+                  </Text>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 3 }}>
+                    <Text style={{ fontSize: 17, fontWeight: '800', color: t.text, fontVariant: ['tabular-nums'] }}>{f1(r.weight)} kg</Text>
+                    {diff !== null && (
+                      <View style={[styles.diffPill, { backgroundColor: diff <= 0 ? t.goodBg : t.badBg }]}>
+                        <Text style={{ fontSize: 11, fontWeight: '700', color: deltaColor(diff), fontVariant: ['tabular-nums'] }}>
+                          {signed(diff)}
+                        </Text>
+                      </View>
+                    )}
+                    {has(r.body_fat) && (
+                      <Text style={{ fontSize: 12, color: CHART.bodyFat, fontWeight: '600', fontVariant: ['tabular-nums'] }}>
+                        体脂 {f1(r.body_fat)}%
+                      </Text>
+                    )}
+                  </View>
+                </View>
+                <View style={{ flexDirection: 'row', gap: 6 }}>
+                  <Pressable onPress={() => onEdit(r)} style={[styles.opBtn, { borderColor: t.cardBorder, backgroundColor: t.cardElevated }]}>
+                    <Ionicons name="create-outline" size={14} color={t.primary} />
+                  </Pressable>
+                  <Pressable onPress={() => onDelete(r)} style={[styles.opBtn, { borderColor: t.badBg, backgroundColor: t.badBg }]}>
+                    <Ionicons name="trash-outline" size={14} color={t.red} />
+                  </Pressable>
+                </View>
+              </View>
+            </View>
+          );
+        })}
+      </Card>
+    </>
+  ) : null;
+
   return (
-    <Screen title="体态追踪" subtitle={`累计 ${all.length} 次体脂秤记录`} refreshing={refreshing} onRefresh={refresh}>
+    <Screen
+      title="体态追踪"
+      subtitle={`累计 ${all.length} 次体脂秤记录`}
+      enableShare
+      shareTitle="分享我的体重与体脂变化"
+      afterCapture={timelineSection}
+      refreshing={refreshing}
+      onRefresh={refresh}
+    >
       <ErrorBanner message={error} />
       <View style={{ alignItems: 'center' }}>
         <Segmented options={RANGES} value={range} onChange={setRange} />
@@ -145,7 +301,11 @@ export default function WeightScreen() {
         </View>
       ) : !last ? (
         <Card>
-          <Text style={{ color: t.faint, textAlign: 'center', paddingVertical: 28 }}>暂无体重数据，请到「录入」页提交 JSON</Text>
+          <Text style={{ color: t.faint, textAlign: 'center', paddingVertical: 20 }}>暂无体重数据，点击下方按钮直接上传体脂秤截图</Text>
+          <Pressable onPress={onPickAndOcr} disabled={uploading} style={[styles.ocrCard, { backgroundColor: t.cardElevated, borderColor: t.primary }]}>
+            <Ionicons name="sparkles" size={18} color={t.primary} />
+            <Text style={{ color: t.text, fontWeight: '700' }}>{uploading ? '识别中…' : '上传体脂秤截图自动入库'}</Text>
+          </Pressable>
         </Card>
       ) : (
         <>
@@ -295,52 +455,6 @@ export default function WeightScreen() {
               />
             </Card>
           )}
-
-          <Card title="测量时间轴" subtitle={`共 ${rows.length} 条记录`}>
-            {[...rows].reverse().map((r, i, arr) => {
-              const p = i + 1 < arr.length ? arr[i + 1] : null;
-              const diff = p ? r.weight - p.weight : null;
-              const isLast = i === arr.length - 1;
-              return (
-                <View key={r.measured_at} style={styles.tlRow}>
-                  <View style={styles.tlRail}>
-                    <View style={[styles.tlDot, { backgroundColor: diff !== null && diff > 0 ? t.red : t.green }]} />
-                    {!isLast && <View style={[styles.tlLine, { backgroundColor: t.border }]} />}
-                  </View>
-                  <View style={[styles.tlBody, !isLast && { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: t.border }]}>
-                    <View style={{ flex: 1 }}>
-                      <Text style={{ fontSize: 12, color: t.sub, fontVariant: ['tabular-nums'] }}>
-                        {r.date} <Text style={{ color: t.faint }}>{r.time}</Text>
-                      </Text>
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 3 }}>
-                        <Text style={{ fontSize: 17, fontWeight: '800', color: t.text, fontVariant: ['tabular-nums'] }}>{f1(r.weight)} kg</Text>
-                        {diff !== null && (
-                          <View style={[styles.diffPill, { backgroundColor: diff <= 0 ? t.goodBg : t.badBg }]}>
-                            <Text style={{ fontSize: 11, fontWeight: '700', color: deltaColor(diff), fontVariant: ['tabular-nums'] }}>
-                              {signed(diff)}
-                            </Text>
-                          </View>
-                        )}
-                        {has(r.body_fat) && (
-                          <Text style={{ fontSize: 12, color: CHART.bodyFat, fontWeight: '600', fontVariant: ['tabular-nums'] }}>
-                            体脂 {f1(r.body_fat)}%
-                          </Text>
-                        )}
-                      </View>
-                    </View>
-                    <View style={{ flexDirection: 'row', gap: 6 }}>
-                      <Pressable onPress={() => onEdit(r)} style={[styles.opBtn, { borderColor: t.cardBorder, backgroundColor: t.cardElevated }]}>
-                        <Ionicons name="create-outline" size={14} color={t.primary} />
-                      </Pressable>
-                      <Pressable onPress={() => onDelete(r)} style={[styles.opBtn, { borderColor: t.badBg, backgroundColor: t.badBg }]}>
-                        <Ionicons name="trash-outline" size={14} color={t.red} />
-                      </Pressable>
-                    </View>
-                  </View>
-                </View>
-              );
-            })}
-          </Card>
         </>
       )}
     </Screen>
@@ -373,6 +487,16 @@ const styles = StyleSheet.create({
   heroChips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 14 },
   chip: { backgroundColor: 'rgba(255,255,255,0.18)', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999 },
   chipText: { color: '#fff', fontSize: 12, fontWeight: '600', fontVariant: ['tabular-nums'] },
+  ocrCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    padding: 14,
+    borderRadius: 18,
+    borderWidth: 1,
+  },
+  ocrIcon: { width: 40, height: 40, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
+  ocrMsgBox: { flexDirection: 'row', alignItems: 'center', gap: 8, padding: 12, borderRadius: 14 },
   tlRow: { flexDirection: 'row', gap: 10 },
   tlRail: { width: 14, alignItems: 'center', paddingTop: 14 },
   tlDot: { width: 9, height: 9, borderRadius: 5 },

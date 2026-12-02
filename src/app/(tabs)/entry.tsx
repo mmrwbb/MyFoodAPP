@@ -1,13 +1,14 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
+import * as ImagePicker from 'expo-image-picker';
 import { useLocalSearchParams } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
-import { StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { Button, Card, Screen, Segmented } from '@/components/ui';
-import { api } from '@/lib/api';
-import { getApiKey, setApiKey } from '@/lib/storage';
+import { api, ApiError, type OcrImagePayload } from '@/lib/api';
+import { useAuth } from '@/lib/auth';
 import { useTheme } from '@/lib/theme';
 
 type EntryType = 'record' | 'weight' | 'health';
@@ -34,23 +35,13 @@ const TEMPLATES: Record<EntryType, string> = {
 
 export default function EntryScreen() {
   const t = useTheme();
+  const { session, geminiConfigured, signOut } = useAuth();
   const params = useLocalSearchParams<{ type?: string; editDate?: string; prefill?: string }>();
   const [type, setType] = useState<EntryType>('record');
   const [jsonText, setJsonText] = useState('');
   const [msg, setMsg] = useState<{ text: string; ok: boolean } | null>(null);
   const [submitting, setSubmitting] = useState(false);
-
-  const [apiKey, setApiKeyState] = useState('');
-  const [savedKey, setSavedKey] = useState(false);
-
-  useEffect(() => {
-    getApiKey().then((k) => {
-      if (k) {
-        setApiKeyState(k);
-        setSavedKey(true);
-      }
-    });
-  }, []);
+  const [uploadingOcr, setUploadingOcr] = useState(false);
 
   useEffect(() => {
     if (params.type === 'record' || params.type === 'weight' || params.type === 'health') {
@@ -70,7 +61,6 @@ export default function EntryScreen() {
     }
   }, [params.type, params.editDate, params.prefill]);
 
-  // 实时 JSON 预解析提示
   const preview = useMemo(() => {
     const s = jsonText.trim();
     if (!s) return null;
@@ -99,17 +89,50 @@ export default function EntryScreen() {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
   };
 
-  const saveKey = async () => {
-    await setApiKey(apiKey);
-    setSavedKey(!!apiKey.trim());
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    setMsg({ text: apiKey.trim() ? '密钥已加密保存到 iOS 钥匙串' : '密钥已清除', ok: true });
+  const uploadWeightScreenshots = async () => {
+    if (!session?.token) {
+      setMsg({ text: '请先登录', ok: false });
+      return;
+    }
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) {
+      Alert.alert('需要相册权限', '请在系统设置中允许 MyFoodAPP 访问照片');
+      return;
+    }
+    const picked = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['images'],
+      allowsMultipleSelection: true,
+      selectionLimit: 9,
+      base64: true,
+      quality: 0.85,
+    });
+    if (picked.canceled || !picked.assets.length) return;
+    const images: OcrImagePayload[] = picked.assets
+      .filter((a) => !!a.base64)
+      .map((a) => ({ mime_type: a.mimeType || 'image/jpeg', data: a.base64 as string }));
+    if (!images.length) return;
+
+    setUploadingOcr(true);
+    try {
+      const res = await api.ocrWeight(images, session.token, true);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      setJsonText(JSON.stringify({ records: res.records }, null, 2));
+      setMsg({ text: `Gemini AI 识别并直接入库成功：共 ${res.saved_count} 条体重/体脂记录！`, ok: true });
+    } catch (e) {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      if (e instanceof ApiError && e.status === 401) {
+        await signOut();
+        return;
+      }
+      setMsg({ text: 'AI 识图失败：' + (e instanceof Error ? e.message : String(e)), ok: false });
+    } finally {
+      setUploadingOcr(false);
+    }
   };
 
   const submit = async () => {
-    const key = apiKey.trim();
-    if (!key) {
-      setMsg({ text: '请先在下方输入并保存管理员密钥', ok: false });
+    if (!session?.token) {
+      setMsg({ text: '登录已失效，请重新登录', ok: false });
       return;
     }
     let parsed: unknown;
@@ -122,40 +145,61 @@ export default function EntryScreen() {
 
     setSubmitting(true);
     try {
-      await setApiKey(key);
-      setSavedKey(true);
       if (type === 'record') {
-        const res = await api.postRecord(parsed, key);
+        const res = await api.postRecord(parsed, session.token);
         const def = res.calorie_deficit !== null ? `，缺口 ${res.calorie_deficit} kcal` : '';
         setMsg({
           text: `入库成功（${res.date}）：总热量 ${res.total_calories} kcal，蛋白 ${res.total_protein}g，碳水 ${res.total_carbs}g${def}，共 ${res.item_count} 项`,
           ok: true,
         });
       } else if (type === 'weight') {
-        const res = await api.postWeight(parsed, key);
+        const res = await api.postWeight(parsed, session.token);
         setMsg({ text: `体重入库成功：共 ${res.count} 条，最新 ${res.latest}（${res.latest_weight} kg）`, ok: true });
       } else {
-        const res = await api.postHealth(parsed, key);
+        const res = await api.postHealth(parsed, session.token);
         const def = res.calorie_deficit !== null ? `，缺口 ${res.calorie_deficit} kcal` : '';
         setMsg({ text: `健康数据入库成功（${res.date}）：总消耗 ${res.total_burned} kcal${def}`, ok: true });
       }
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     } catch (e) {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      if (e instanceof ApiError && e.status === 401) {
+        await signOut();
+        return;
+      }
       setMsg({ text: '提交失败：' + (e instanceof Error ? e.message : String(e)), ok: false });
     } finally {
       setSubmitting(false);
     }
   };
 
+  const confirmLogout = () => {
+    Alert.alert('退出登录', '退出后需要重新输入用户名和密码', [
+      { text: '取消', style: 'cancel' },
+      { text: '退出', style: 'destructive', onPress: () => signOut() },
+    ]);
+  };
+
   return (
-    <Screen title="快速录入" subtitle="直接粘贴 JSON 入库 · 同步至 kofo.top">
+    <Screen title="快速录入" subtitle="已验证登录身份 · 直接同步至 kofo.top">
       <View style={{ alignItems: 'center' }}>
         <Segmented options={TYPES} value={type} onChange={setType} />
       </View>
 
+      {type === 'weight' && (
+        <Card title="体重截图 AI 识图入库" subtitle="后台调用 Gemini API 自动提取体重与体脂率并入库">
+          <Button
+            title={uploadingOcr ? 'Gemini 正在识别并入库…' : '选择体脂秤截图（支持多张）'}
+            icon="sparkles"
+            color="#6D28D9"
+            onPress={uploadWeightScreenshots}
+            disabled={uploadingOcr}
+          />
+        </Card>
+      )}
+
       <Card
-        title="JSON 数据"
+        title="JSON 数据提交"
         right={
           <View style={{ flexDirection: 'row', gap: 6 }}>
             <Button title="粘贴" icon="clipboard-outline" variant="outline" onPress={pasteClipboard} />
@@ -196,27 +240,23 @@ export default function EntryScreen() {
       </Card>
 
       <Card
-        title="管理员密钥"
-        subtitle="加密保存于 iPhone 系统钥匙串（SecureStore）"
+        title="登录身份与服务"
+        subtitle={session ? `自动免登有效期至 ${session.expires_at.slice(0, 10)}` : '未登录'}
         right={
-          <View style={[styles.keyStatus, { backgroundColor: savedKey ? t.goodBg : t.chip }]}>
-            <Ionicons name={savedKey ? 'shield-checkmark' : 'lock-open-outline'} size={13} color={savedKey ? t.green : t.sub} />
-            <Text style={{ fontSize: 11, fontWeight: '700', color: savedKey ? t.green : t.sub }}>{savedKey ? '已安全保存' : '未设置'}</Text>
+          <View style={[styles.keyStatus, { backgroundColor: t.goodBg }]}>
+            <Ionicons name="shield-checkmark" size={13} color={t.green} />
+            <Text style={{ fontSize: 11, fontWeight: '700', color: t.green }}>{session?.username ?? '-'}</Text>
           </View>
         }
       >
-        <View style={{ flexDirection: 'row', gap: 8 }}>
-          <TextInput
-            value={apiKey}
-            onChangeText={setApiKeyState}
-            secureTextEntry
-            autoCapitalize="none"
-            autoCorrect={false}
-            placeholder="输入 X-API-Key"
-            placeholderTextColor={t.faint}
-            style={[styles.input, { backgroundColor: t.input, borderColor: t.cardBorder, color: t.text }]}
-          />
-          <Button title="保存" onPress={saveKey} />
+        <View style={styles.infoRow}>
+          <Text style={{ fontSize: 13, color: t.sub }}>Gemini 体重识图</Text>
+          <Text style={{ fontSize: 13, fontWeight: '700', color: geminiConfigured ? t.green : t.amber }}>
+            {geminiConfigured === null ? '检测中…' : geminiConfigured ? '已就绪' : '待服务端配置 Key'}
+          </Text>
+        </View>
+        <View style={{ marginTop: 12 }}>
+          <Button title="退出当前账号" icon="log-out-outline" variant="outline" onPress={confirmLogout} />
         </View>
       </Card>
     </Screen>
@@ -235,14 +275,7 @@ const styles = StyleSheet.create({
     textAlignVertical: 'top',
     fontFamily: 'Courier',
   },
-  input: {
-    flex: 1,
-    borderWidth: 1,
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    fontSize: 14,
-  },
   msgBox: { marginTop: 12, padding: 12, borderRadius: 12 },
   keyStatus: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 999 },
+  infoRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 4 },
 });

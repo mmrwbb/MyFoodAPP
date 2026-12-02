@@ -5,9 +5,9 @@ import { useState } from 'react';
 import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { Badge, Card, ErrorBanner, Screen } from '@/components/ui';
-import { api, MEALS, type DetailDay, type MealKey } from '@/lib/api';
+import { api, ApiError, MEALS, type DetailDay, type MealKey } from '@/lib/api';
+import { useAuth } from '@/lib/auth';
 import { fmt, has, weekday } from '@/lib/format';
-import { getApiKey } from '@/lib/storage';
 import { CHART, useTheme } from '@/lib/theme';
 import { useCachedQuery } from '@/lib/useCachedQuery';
 
@@ -20,6 +20,7 @@ const MEAL_META: Record<MealKey, { icon: keyof typeof Ionicons.glyphMap; color: 
 
 export default function DetailsScreen() {
   const t = useTheme();
+  const { session, signOut } = useAuth();
   const { data, loading, refreshing, error, refresh } = useCachedQuery('details14', () => api.details(14));
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const days = data?.days ?? [];
@@ -43,16 +44,19 @@ export default function DetailsScreen() {
         text: '删除',
         style: 'destructive',
         onPress: async () => {
-          const key = await getApiKey();
-          if (!key) {
-            Alert.alert('未设置密钥', '请先到「录入」页面保存管理员密钥');
+          if (!session?.token) {
+            Alert.alert('未登录', '请先登录账号');
             return;
           }
           try {
-            await api.deleteRecord(day.date, key);
+            await api.deleteRecord(day.date, session.token);
             Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
             refresh();
           } catch (e) {
+            if (e instanceof ApiError && e.status === 401) {
+              await signOut();
+              return;
+            }
             Alert.alert('删除失败', e instanceof Error ? e.message : String(e));
           }
         },

@@ -26,7 +26,7 @@ jobs:
       - name: Install JS dependencies
         run: |
           rm -f package-lock.json
-          npm install --registry=https://registry.npmjs.org --no-audit --no-fund
+          npm install --registry=https://registry.npmjs.org --legacy-peer-deps --no-audit --no-fund
 
       - name: Generate native iOS project
         run: npx expo prebuild --platform ios --non-interactive --clean

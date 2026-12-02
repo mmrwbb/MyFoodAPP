@@ -1,8 +1,10 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import * as Haptics from 'expo-haptics';
 import { LinearGradient } from 'expo-linear-gradient';
-import { useRef, type ReactNode } from 'react';
-import { Animated, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View, type ViewStyle } from 'react-native';
+import * as Sharing from 'expo-sharing';
+import { useRef, useState, type ReactNode } from 'react';
+import { ActivityIndicator, Alert, Animated, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View, type ViewStyle } from 'react-native';
+import ViewShot, { type ViewShotRef } from 'react-native-view-shot';
 
 import { useTheme, useThemeControl } from '@/lib/theme';
 
@@ -10,22 +12,59 @@ export function Screen({
   title,
   subtitle,
   right,
+  enableShare,
+  shareTitle,
   children,
+  afterCapture,
   refreshing,
   onRefresh,
 }: {
   title?: string;
   subtitle?: string;
   right?: ReactNode;
+  enableShare?: boolean;
+  shareTitle?: string;
   children: ReactNode;
+  /** 放在长截图之外的底部长列表（避免分享到微信时图片过长被压缩糊掉） */
+  afterCapture?: ReactNode;
   refreshing?: boolean;
   onRefresh?: () => void;
 }) {
   const t = useTheme();
+  const shotRef = useRef<ViewShotRef>(null);
+  const [capturing, setCapturing] = useState(false);
+
+  const onShare = async () => {
+    if (!shotRef.current?.capture || capturing) return;
+    setCapturing(true);
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    try {
+      // 等一帧让状态刷新后再截完整长图
+      await new Promise((r) => setTimeout(r, 80));
+      const uri = await shotRef.current.capture();
+      const canShare = await Sharing.isAvailableAsync();
+      if (!canShare) {
+        Alert.alert('无法分享', '当前设备不支持系统分享面板');
+        return;
+      }
+      await Sharing.shareAsync(uri, {
+        mimeType: 'image/png',
+        UTI: 'public.png',
+        dialogTitle: shareTitle ?? title ?? '分享截图',
+      });
+    } catch (e) {
+      Alert.alert('截图失败', e instanceof Error ? e.message : String(e));
+    } finally {
+      setCapturing(false);
+    }
+  };
+
+  const todayStr = new Date().toISOString().slice(0, 10);
+
   return (
     <ScrollView
       style={{ flex: 1, backgroundColor: t.bg }}
-      contentContainerStyle={{ padding: 14, paddingBottom: 112, gap: 14 }}
+      contentContainerStyle={{ paddingBottom: 112 }}
       showsVerticalScrollIndicator={false}
       keyboardShouldPersistTaps="handled"
       refreshControl={
@@ -34,16 +73,50 @@ export function Screen({
         ) : undefined
       }
     >
-      {title && (
-        <View style={styles.screenHeader}>
-          <View style={{ flex: 1 }}>
-            {subtitle && <Text style={[styles.screenSub, { color: t.sub }]}>{subtitle}</Text>}
-            <Text style={[styles.screenTitle, { color: t.text }]}>{title}</Text>
+      <ViewShot ref={shotRef} options={{ format: 'png', quality: 1, result: 'tmpfile' }} style={{ backgroundColor: t.bg, padding: 14, gap: 14 }}>
+        {title && (
+          <View style={styles.screenHeader}>
+            <View style={{ flex: 1 }}>
+              {subtitle && <Text style={[styles.screenSub, { color: t.sub }]}>{subtitle}</Text>}
+              <Text style={[styles.screenTitle, { color: t.text }]}>{title}</Text>
+            </View>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              {enableShare && (
+                <Pressable
+                  onPress={onShare}
+                  disabled={capturing}
+                  style={({ pressed }) => [
+                    styles.sharePill,
+                    {
+                      backgroundColor: t.card,
+                      borderColor: t.cardBorder,
+                      opacity: capturing ? 0.6 : pressed ? 0.72 : 1,
+                    },
+                  ]}
+                >
+                  {capturing ? (
+                    <ActivityIndicator size="small" color={t.primary} />
+                  ) : (
+                    <>
+                      <Ionicons name="share-outline" size={16} color={t.primary} />
+                      <Text style={{ fontSize: 12, fontWeight: '700', color: t.text }}>截图分享</Text>
+                    </>
+                  )}
+                </Pressable>
+              )}
+              {right ?? <ThemeToggle />}
+            </View>
           </View>
-          {right ?? <ThemeToggle />}
-        </View>
-      )}
-      {children}
+        )}
+        {children}
+        {enableShare && (
+          <View style={styles.watermark}>
+            <Text style={{ fontSize: 11, color: t.faint, fontWeight: '600' }}>MyFoodAPP · kofo.top · {todayStr}</Text>
+          </View>
+        )}
+      </ViewShot>
+
+      {afterCapture && <View style={{ paddingHorizontal: 14, gap: 14 }}>{afterCapture}</View>}
     </ScrollView>
   );
 }
@@ -125,7 +198,7 @@ export function StatCard({
   sub?: ReactNode;
   color?: string;
   icon?: keyof typeof Ionicons.glyphMap;
-  progress?: number; // 0..1
+  progress?: number;
 }) {
   const t = useTheme();
   const scale = useRef(new Animated.Value(1)).current;
@@ -216,12 +289,7 @@ export function Segmented<T extends string | number>({
                 onChange(o.value);
               }
             }}
-            style={[
-              styles.segItem,
-              active && {
-                backgroundColor: t.primary,
-              },
-            ]}
+            style={[styles.segItem, active && { backgroundColor: t.primary }]}
           >
             <Text style={{ fontSize: 13, color: active ? '#fff' : t.sub, fontWeight: active ? '700' : '500' }}>{o.label}</Text>
           </Pressable>
@@ -322,6 +390,15 @@ const styles = StyleSheet.create({
   },
   screenSub: { fontSize: 12, fontWeight: '600', letterSpacing: 0.4, marginBottom: 2 },
   screenTitle: { fontSize: 28, fontWeight: '800', letterSpacing: -0.5 },
+  sharePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    height: 38,
+    paddingHorizontal: 12,
+    borderRadius: 19,
+    borderWidth: 1,
+  },
   iconPill: {
     width: 38,
     height: 38,
@@ -330,6 +407,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  watermark: { alignItems: 'center', paddingTop: 4, paddingBottom: 2 },
   card: {
     borderRadius: 20,
     padding: 16,

@@ -38,7 +38,7 @@ export default function DashboardScreen() {
     t.mode === 'dark' ? ['#111C38', '#0F172A', '#1B1438'] : ['#1E1B4B', '#1D4ED8', '#312E81'];
 
   return (
-    <Screen title="能量看板" subtitle={`最近更新 · ${latestDate}`} refreshing={refreshing} onRefresh={refresh}>
+    <Screen title="能量看板" subtitle={`最近更新 · ${latestDate}`} enableShare shareTitle="分享我的饮食与热量看板" refreshing={refreshing} onRefresh={refresh}>
       <ErrorBanner message={error} />
       {loading && !days.length ? (
         <View style={{ paddingVertical: 80, alignItems: 'center' }}>
