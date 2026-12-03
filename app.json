@@ -2,7 +2,7 @@
   "expo": {
     "name": "MyFoodAPP",
     "slug": "diet-app-mobile",
-    "version": "1.1.0",
+    "version": "1.2.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "scheme": "kofodiet",
@@ -33,6 +33,14 @@
         "expo-image-picker",
         {
           "photosPermission": "允许访问相册以选择体脂秤或健康截图，通过 AI 自动识别并入库。"
+        }
+      ],
+      [
+        "@kingstinct/react-native-healthkit",
+        {
+          "NSHealthShareUsageDescription": "允许 MyFoodAPP 读取您的 Apple 健康数据（步数、活动与静息能量、锻炼与站立、心率、HRV、血氧及睡眠），用于精准展示健康状态并自动计算热量缺口。",
+          "NSHealthUpdateUsageDescription": false,
+          "background": false
         }
       ]
     ],

@@ -81,6 +81,15 @@ export default function TabLayout() {
         }}
       />
       <Tabs.Screen
+        name="health"
+        options={{
+          title: '健康',
+          tabBarIcon: ({ color, focused }) => (
+            <TabIcon name={focused ? 'heart' : 'heart-outline'} focused={focused} color={color ? String(color) : t.faint} />
+          ),
+        }}
+      />
+      <Tabs.Screen
         name="weight"
         options={{
           title: '体重',

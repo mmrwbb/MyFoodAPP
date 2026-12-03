@@ -61,6 +61,32 @@ export interface OcrWeightResult {
   records: { date: string; time: string; weight: number | null; body_fat: number | null }[];
 }
 
+export interface AppleHealthDay {
+  date: string;
+  steps: number | null;
+  active_energy: number | null;
+  resting_energy: number | null;
+  total_energy: number | null;
+  exercise_minutes: number | null;
+  stand_hours: number | null;
+  heart_rate_avg: number | null;
+  heart_rate_min: number | null;
+  heart_rate_max: number | null;
+  resting_heart_rate: number | null;
+  walking_heart_rate: number | null;
+  hrv: number | null;
+  blood_oxygen: number | null;
+  sleep_total_min: number | null;
+  sleep_deep_min: number | null;
+  sleep_core_min: number | null;
+  sleep_rem_min: number | null;
+  sleep_awake_min: number | null;
+  sleep_in_bed_min: number | null;
+  sleep_score: number | null;
+  source?: string;
+  updated_at?: string;
+}
+
 export class ApiError extends Error {
   status: number;
   constructor(message: string, status: number) {
@@ -115,6 +141,7 @@ export const api = {
   details: (days = 14) => request<{ days: DetailDay[] }>(`/api/records/details?days=${days}`),
   recordItem: (date: string) => request<unknown>(`/api/records/item/${encodeURIComponent(date)}`),
   weights: () => request<{ records: WeightRecord[] }>('/api/weight?days=0'),
+  appleHealth: (days = 14) => request<{ days: AppleHealthDay[] }>(`/api/health/apple?days=${days}`),
 
   // 写入与删除（使用登录 Bearer Token）
   postRecord: (payload: unknown, token: string) =>
@@ -124,6 +151,8 @@ export const api = {
     ),
   postHealth: (payload: unknown, token: string) =>
     request<{ date: string; total_burned: number; calorie_deficit: number | null }>('/api/health', bearer('POST', token, payload)),
+  syncAppleHealth: (days: AppleHealthDay[], token: string) =>
+    request<{ status: string; synced_days: number; recalculated_deficits: number }>('/api/health/apple', bearer('POST', token, { days })),
   postWeight: (payload: unknown, token: string) =>
     request<{ count: number; latest: string; latest_weight: number }>('/api/weight', bearer('POST', token, payload)),
   ocrWeight: (images: OcrImagePayload[], token: string, autoSave = true) =>
